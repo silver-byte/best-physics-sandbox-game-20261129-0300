@@ -126,6 +126,10 @@ function actions() {
     },
     settle() {
       // Run the sim forward without input until everything rests or a cap is reached.
+      for (let i = 0; i < 1200; i += 1) {
+        for (let s = 0; s < SUBSTEPS; s += 1) world.step(STEP / SUBSTEPS);
+        if (world.state.parts.every((p) => !p.meta.scenery && p.body.sleep)) break;
+      }
     },
     setGravityMult(mult) {
       world.setGravityMult(mult);
@@ -155,7 +159,10 @@ function frame(now) {
   if (shot) {
     if (runSeconds !== null) {
       if (runSeconds <= 0) {
-        if (!window.__shotReady) { paintShot(); window.__shotReady = true; }
+        // Finished the staged run: keep painting the settled frame so a capture at any
+        // point is a real render, never a blank canvas.
+        renderer.render(world, STEP);
+        window.__shotReady = true;
         accumulator = 0;
         return;
       }
@@ -169,8 +176,8 @@ function frame(now) {
         for (let s = 0; s < SUBSTEPS; s += 1) world.step(STEP / SUBSTEPS);
       }
       accumulator -= steps * STEP;
-      renderer.render(world, STEP);
     }
+    renderer.render(world, STEP);
     return;
   }
 
@@ -190,11 +197,6 @@ function frame(now) {
   renderer.render(world, STEP);
 }
 
-// For ?shot=...: stage the scene, run it the fixed duration, and mark ready after one paint.
-function paintShot() {
-  renderer.render(world, STEP);
-}
-
 function runShot() {
   const plan = stageShot(shot, world);
   runSeconds = plan.seconds;
@@ -208,6 +210,7 @@ function boot() {
     screenToPlane,
     pickAt: (sx, sy) => pickAt(sx, sy),
     spawnPart: (x, y) => actions().spawnPart(x, y),
+    toolHooksOnEmpty: () => true,
     dragPart: (p, x, y, t) => actions().dragPart(p, x, y, t),
     selectPart: (p) => actions().selectPart(p),
     orbit: (dx, dy) => actions().orbit(dx, dy),

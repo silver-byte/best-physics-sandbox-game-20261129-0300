@@ -37,18 +37,18 @@ export const TOOLS = [
 
 // ---- Body colours (the "material" of each part) ----
 export const PART_COLOURS = {
-  box: 0xe08a3c,
-  ball: 0x4aa8e0,
-  cylinder: 0x7bc950,
-  plank: 0xb07842,
-  wheel: 0x3c3f45,
+  box: 0xf29a45,
+  ball: 0x39a9e8,
+  cylinder: 0x86d94f,
+  plank: 0xc9834a,
+  wheel: 0x4a4d57,
 };
 export const PART_DARK = {
-  box: 0x9c5f24,
-  ball: 0x2e7cb5,
-  cylinder: 0x4f8a2f,
-  plank: 0x8a572e,
-  wheel: 0x26282c,
+  box: 0xb0691f,
+  ball: 0x1f6fa8,
+  cylinder: 0x54962e,
+  plank: 0x94592c,
+  wheel: 0x2a2c32,
 };
 
 // ---- Physics tuning for the solver ----
@@ -62,8 +62,8 @@ export const PHYS = {
   sleepAngular: 0.1,
   sleepTime: 0.5,
   maxParts: 220,
-  explodeForce: 40,
-  explodeRadius: 7,
+  explodeForce: 62,
+  explodeRadius: 11,
   explodeAway: 0.55,
 };
 
@@ -87,11 +87,11 @@ export const CHALLENGES = {
 
 // ---- UI palette ----
 export const PALETTE = {
-  skyTop: '#2e4a78',
-  skyBottom: '#cfe6ef',
-  ground: '#5b6a52',
-  grid: '#87a06b',
-  fog: '#9db9c4',
+  skyTop: '#1a3563',
+  skyBottom: '#ffd9a8',
+  ground: '#54624b',
+  grid: '#7d9a63',
+  fog: '#c8d8dc',
   panel: 'rgba(16,24,36,0.86)',
   panelBorder: '#3a4d63',
   text: '#eef3f7',

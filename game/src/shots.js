@@ -4,14 +4,14 @@
 export function stageShot(name, world) {
   world.reset();
   if (name === 'build') {
-    // Tower mid-construction: the base levels are in, a few parts are still in the air.
+    // Tower mid-construction: the base levels are in, a couple of parts are still in the air.
     world.buildPreset('tower');
     spawnFallingParts(world, 2);
-    return { seconds: 2.4, explodeAt: -1 };
+    return { seconds: 1.1, explodeAt: -1 };
   }
   if (name === 'collapse') {
     world.buildPreset('tower');
-    return { seconds: 1.8, explodeAt: 0.5 };
+    return { seconds: 2.4, explodeAt: 0.5 };
   }
   if (name === 'play') {
     world.buildPreset('bridge');
@@ -27,11 +27,11 @@ export function stageShot(name, world) {
   return { seconds: 3.0, explodeAt: -1 };
 }
 
-// Drop a few parts from above so the build frame shows parts in motion.
+// Drop a few parts from just above the tower so the build frame shows parts in motion.
 function spawnFallingParts(world, count) {
   for (let i = 0; i < count; i += 1) {
     const x = (i - (count - 1) / 2) * 3 + (Math.random() - 0.5);
-    const p = world.addPart('box', x, 16 + i * 2, 0);
+    const p = world.addPart('box', x, 15 + i * 1.5, 0);
     p.body.vy = -1;
   }
 }

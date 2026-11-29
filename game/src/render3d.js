@@ -43,7 +43,7 @@ function makeMaterials() {
 export function createRenderer(canvas) {
   const scene = new THREE.Scene();
   scene.background = skyTexture();
-  scene.fog = new THREE.Fog(PALETTE.fog, 70, 190);
+  scene.fog = new THREE.Fog(PALETTE.fog, 80, 220);
 
   const camera = new THREE.PerspectiveCamera(55, 1, 0.1, 400);
 
@@ -53,15 +53,20 @@ export function createRenderer(canvas) {
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
   // Lights: a warm sun from one side and a soft fill from the other.
-  const hemi = new THREE.HemisphereLight(0xeaf3ff, 0x4a5240, 0.9);
+  const hemi = new THREE.HemisphereLight(0xf4e8d8, 0x3c4438, 0.95);
   scene.add(hemi);
-  const sun = new THREE.DirectionalLight(0xfff1dc, 1.1);
+  const sun = new THREE.DirectionalLight(0xffe0b8, 1.25);
   sun.position.set(-30, 55, 25);
   sun.castShadow = true;
   sun.shadow.mapSize.set(1024, 1024);
   sun.shadow.camera.near = 1;
   sun.shadow.camera.far = 200;
-  scene.add(sun.ok);
+  sun.shadow.camera.left = -40;
+  sun.shadow.camera.right = 40;
+  sun.shadow.camera.top = 40;
+  sun.shadow.camera.bottom = -40;
+  sun.shadow.camera.updateProjectionMatrix();
+  scene.add(sun);
   const fill = new THREE.DirectionalLight(0x9cc4ff, 0.35);
   fill.position.set(25, 20, -30);
   scene.add(fill);
