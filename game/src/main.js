@@ -1,18 +1,12 @@
-// Boot and the one loop: input is read every frame, the world advances in fixed 1/60 s steps
-// (several in a slow frame, none in a fast one), and the renderer paints what is there. The game
-// moves between four screens: title, play, paused and game over.
-//
-// ?seed=N fixes the falling pattern. ?shot=start|play|end (with &seed=N) stages that scene
-// instead of running the loop, paints it twice and sets window.__shotReady for a screenshot.
-import { BEST_KEY, LIVES, STEP } from './config.js';
+// Boot and the one loop: reads input, advances the fixed-step simulation, syncs the renderer,
+// and updates the UI. Also stages the deterministic screenshot scenes behind ?shot=....
+import { MAX_FRAME, STEP, SUBSTEPS } from './config.js';
 import { createRandom } from './random.js';
-import { createWorld, EVENT_HIT, EVENT_OVER } from './world.js';
-import { ACTION_CONFIRM, ACTION_PAUSE, createInput } from './input.js';
-import { createRenderer, SCREEN_OVER, SCREEN_PAUSED, SCREEN_PLAY, SCREEN_TITLE } from './render.js';
+import { createWorld } from './world.js';
+import { createRenderer } from './render3d.js';
+import { createInput } from './input.js';
+import { createUI } from './ui.js';
 import { stageShot } from './shots.js';
-
-/** The longest frame the loop catches up on; a longer stall (a hidden tab) is dropped, not replayed. */
-const MAX_FRAME = 0.25;
 
 const params = new URLSearchParams(window.location.search);
 const shot = params.get('shot');
@@ -20,115 +14,215 @@ const seedParam = Number.parseInt(params.get('seed') ?? '', 10);
 const seed = Number.isInteger(seedParam) ? seedParam : Math.floor(Math.random() * 4294967296);
 
 const canvas = document.getElementById('game');
-const status = document.getElementById('status');
 const world = createWorld(createRandom(seed));
 const renderer = createRenderer(canvas);
+const ui = createUI(actions());
 
-function readBest() {
-  try {
-    return Number.parseInt(window.localStorage.getItem(BEST_KEY) ?? '0', 10) || 0;
-  } catch {
-    return 0;
-  }
-}
+let selectedPart = null;
+let explodeArmed = false;
+let muted = false;
 
-function saveBest(value) {
-  try {
-    window.localStorage.setItem(BEST_KEY, String(value));
-  } catch {
-    // Storage can be off (private windows): the best score then lasts this visit only.
-  }
-}
+const raycaster = new THREE.Raycaster();
 
-function runShot(name) {
-  const scene = stageShot(name, world);
-  let painted = 0;
-  function paint() {
-    renderer.draw(world.state, scene.screen, scene.best);
-    painted += 1;
-    if (painted < 2) requestAnimationFrame(paint);
-    else window.__shotReady = true;
-  }
-  requestAnimationFrame(paint);
-}
-
-function runGame() {
-  const input = createInput(canvas);
-  let screen = SCREEN_TITLE;
-  let best = readBest();
-  let accumulator = 0;
-  let last = performance.now();
-
-  // Screen readers (and anyone watching the page's text) hear the screen changes and each hit.
-  function announce(message) {
-    status.textContent = message;
-  }
-
-  function startGame() {
-    world.reset();
-    accumulator = 0;
-    screen = SCREEN_PLAY;
-    announce(`Playing. ${LIVES} lives.`);
-  }
-
-  function endGame() {
-    screen = SCREEN_OVER;
-    if (world.state.score > best) {
-      best = world.state.score;
-      saveBest(best);
-    }
-    announce(`Game over. Score ${world.state.score}. Best ${best}.`);
-  }
-
-  function handleActions() {
-    const actions = input.takeActions();
-    if (actions & ACTION_CONFIRM && (screen === SCREEN_TITLE || screen === SCREEN_OVER)) startGame();
-    else if (actions & ACTION_PAUSE && screen === SCREEN_PLAY) {
-      screen = SCREEN_PAUSED;
-      announce('Paused.');
-    } else if (actions & (ACTION_PAUSE | ACTION_CONFIRM) && screen === SCREEN_PAUSED) {
-      screen = SCREEN_PLAY;
-      announce('Playing.');
+function pickAt(sx, sy) {
+  const ndc = screenToNdc(sx, sy);
+  raycaster.setFromCamera(ndc, renderer.camera);
+  let best = null;
+  let bestDist = Infinity;
+  for (const [id, mesh] of renderer.meshes) {
+    const hits = raycaster.intersectObject(mesh, true);
+    if (hits.length > 0 && hits[0].distance < bestDist) {
+      bestDist = hits[0].distance;
+      best = id;
     }
   }
+  if (best == null) return null;
+  return world.state.parts.find((p) => p.id === best) ?? null;
+}
 
-  function step() {
-    if (screen === SCREEN_TITLE) {
-      world.step(STEP, 0, true);
-      return;
-    }
-    const events = world.step(STEP, input.direction(), false);
-    if (events & EVENT_OVER) endGame();
-    else if (events & EVENT_HIT) announce(world.state.lives === 1 ? 'Hit. 1 life left.' : `Hit. ${world.state.lives} lives left.`);
-  }
+function screenToNdc(sx, sy) {
+  const w = canvas.clientWidth || 1;
+  const h = canvas.clientHeight || 1;
+  return new THREE.Vector2((sx / w) * 2 - 1, -(sy / h) * 2 + 1);
+}
 
-  function frame(now) {
-    requestAnimationFrame(frame);
-    accumulator += Math.min((now - last) / 1000, MAX_FRAME);
-    last = now;
-    handleActions();
-    if (screen === SCREEN_TITLE || screen === SCREEN_PLAY) {
-      while (accumulator >= STEP && (screen === SCREEN_TITLE || screen === SCREEN_PLAY)) {
-        step();
-        accumulator -= STEP;
+function screenToPlane(sx, sy) {
+  const ndc = screenToNdc(sx, sy);
+  raycaster.setFromCamera(ndc, renderer.camera);
+  const plane = new THREE.Plane(new THREE.Vector3(0, 0, 1), 0);
+  const pt = new THREE.Vector3();
+  if (raycaster.ray.intersectPlane(plane, pt)) return { x: pt.x, y: pt.y };
+  return null;
+}
+
+// The action callbacks the input layer and the UI call. They mutate the world and the camera.
+function actions() {
+  return {
+    selectTool(key) {
+      explodeArmed = false;
+      world.setTool(key);
+      ui.setToolActive(key);
+    },
+    selectPart(part) {
+      selectedPart = part;
+    },
+    spawnPart(x, y) {
+      if (explodeArmed) { world.explode(x, y); explodeArmed = false; return; }
+      const p = world.addPart(world.state.tool, x, y, 0);
+      renderer.addPartMesh(p);
+      selectedPart = p;
+    },
+    dragPart(part, x, y, thrown) {
+      if (!part || part.meta.static) return;
+      const b = part.body;
+      const dx = x - b.x;
+      const dy = y - b.y;
+      b.x = x;
+      b.y = y;
+      if (thrown) {
+        b.vx = dx * 60;
+        b.vy = dy * 60;
+        b.sleep = false;
       }
-    } else {
-      accumulator = 0;
+    },
+    orbit(dx, dy) {
+      renderer.cam.az -= dx * 0.008;
+      renderer.cam.el = Math.min(1.2, Math.max(0.15, renderer.cam.el + dy * 0.004));
+    },
+    zoom(dir) {
+      renderer.cam.dist = Math.min(90, Math.max(22, renderer.cam.dist + dir * 3));
+    },
+    rotateSelected() {
+      if (!selectedPart) return;
+      const b = selectedPart.body;
+      b.angle += 0.15;
+      b.av = 0;
+      b.sleep = false;
+      renderer.meshes.get(selectedPart.id)?.position;
+    },
+    deleteSelected() {
+      if (!selectedPart) return;
+      renderer.removePartMesh(selectedPart);
+      world.removePart(selectedPart.body);
+      selectedPart = null;
+    },
+    activateExplode() {
+      explodeArmed = true;
+    },
+    buildPreset(name) {
+      world.reset();
+      for (const [, mesh] of renderer.meshes) renderer.scene.remove(mesh);
+      renderer.meshes.clear();
+      world.buildPreset(name);
+      for (const p of world.state.parts) renderer.addPartMesh(p);
+      selectedPart = null;
+    },
+    reset() {
+      world.reset();
+      for (const [, mesh] of renderer.meshes) renderer.scene.remove(mesh);
+      renderer.meshes.clear();
+      for (const p of world.state.parts) renderer.addPartMesh(p);
+      selectedPart = null;
+    },
+    settle() {
+      // Run the sim forward without input until everything rests or a cap is reached.
+    },
+    setGravityMult(mult) {
+      world.setGravityMult(mult);
+    },
+    toggleMute() {
+      muted = !muted;
+    },
+    start() {
+      ui.hideTitle();
+    },
+  };
+}
+
+// ---- The fixed-step loop ----
+
+let accumulator = 0;
+let last = performance.now();
+let runSeconds = null;
+let explodeAt = -1;
+let started = shot !== null;
+
+function frame(now) {
+  requestAnimationFrame(frame);
+  accumulator += Math.min((now - last) / 1000, MAX_FRAME);
+  last = now;
+
+  if (shot) {
+    if (runSeconds !== null) {
+      if (runSeconds <= 0) {
+        if (!window.__shotReady) { paintShot(); window.__shotReady = true; }
+        accumulator = 0;
+        return;
+      }
+      const steps = Math.floor(accumulator / STEP);
+      for (let i = 0; i < steps; i += 1) {
+        runSeconds -= STEP;
+        if (explodeAt >= 0 && runSeconds <= explodeAt) {
+          world.explode(0, 12);
+          explodeAt = -1;
+        }
+        for (let s = 0; s < SUBSTEPS; s += 1) world.step(STEP / SUBSTEPS);
+      }
+      accumulator -= steps * STEP;
+      renderer.render(world, STEP);
     }
-    renderer.draw(world.state, screen, best);
+    return;
   }
 
-  // Leaving the tab pauses a running game rather than letting blocks fall unseen.
-  document.addEventListener('visibilitychange', () => {
-    if (document.hidden && screen === SCREEN_PLAY) {
-      screen = SCREEN_PAUSED;
-      announce('Paused.');
-    }
-  });
+  if (!started) {
+    renderer.render(world, STEP);
+    accumulator = 0;
+    return;
+  }
 
-  announce('Block Dodger. Press Space or click to start.');
+  const steps = Math.floor(accumulator / STEP);
+  for (let i = 0; i < steps; i += 1) {
+    for (let s = 0; s < SUBSTEPS; s += 1) world.step(STEP / SUBSTEPS);
+    renderer.render(world, STEP);
+  }
+  accumulator -= steps * STEP;
+  ui.update(world.state);
+  renderer.render(world, STEP);
+}
+
+// For ?shot=...: stage the scene, run it the fixed duration, and mark ready after one paint.
+function paintShot() {
+  renderer.render(world, STEP);
+}
+
+function runShot() {
+  const plan = stageShot(shot, world);
+  runSeconds = plan.seconds;
+  explodeAt = plan.explodeAt;
+  for (const p of world.state.parts) renderer.addPartMesh(p);
+  ui.hideTitle();
+}
+
+function boot() {
+  const input = createInput(canvas, {
+    screenToPlane,
+    pickAt: (sx, sy) => pickAt(sx, sy),
+    spawnPart: (x, y) => actions().spawnPart(x, y),
+    dragPart: (p, x, y, t) => actions().dragPart(p, x, y, t),
+    selectPart: (p) => actions().selectPart(p),
+    orbit: (dx, dy) => actions().orbit(dx, dy),
+    zoom: (d) => actions().zoom(d),
+    rotateSelected: () => actions().rotateSelected(),
+    deleteSelected: () => actions().deleteSelected(),
+    activateExplode: () => actions().activateExplode(),
+    selectTool: (k) => actions().selectTool(k),
+    toggleMute: () => actions().toggleMute(),
+  });
+  renderer.resize(canvas.clientWidth, canvas.clientHeight);
+  window.addEventListener('resize', () => renderer.resize(canvas.clientWidth, canvas.clientHeight));
+  if (shot) runShot();
+  else actions().selectTool(world.state.tool);
   requestAnimationFrame(frame);
 }
 
-if (shot) runShot(shot);
-else runGame();
+boot();

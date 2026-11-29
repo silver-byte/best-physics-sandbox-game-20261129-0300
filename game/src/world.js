@@ -1,124 +1,252 @@
-// The game's rules and state, with no drawing and no browser in it: the player's paddle, the
-// pool of falling blocks and coins, spawning, collisions, score, lives and level. step() advances
-// one fixed step and returns what happened as bit flags, so the caller can react without the
-// world knowing about screens or sound. Nothing here allocates after createWorld returns.
-import { BLOCK, COIN, FIELD, LEVEL, LIVES, PLAYER, POOL_SIZE } from './config.js';
+// Scene state, presets and challenge logic, with no drawing. The world owns the parts list
+// (each part pairs a physics body with its spawn metadata), the spawn tool and gravity, the
+// two scored challenges)Skip, and the live score. It advances the physics engine each step
+// and reports events so the UI and renderer can react.
+import { BASE_GRAVITY, CHALLENGES, FIELD, PHYS, TOOLS } from './config.js';
+import { createPhysics } from './physics.js';
 
-export const KIND_BLOCK = 0;
-export const KIND_COIN = 1;
+let nextId = 1;
 
-export const EVENT_HIT = 1;
-export const EVENT_COIN = 2;
-export const EVENT_OVER = 4;
-
-function overlaps(a, b) {
-  return a.x < b.x + b.width && a.x + a.width > b.x && a.y < b.y + b.height && a.y + a.height > b.y;
+function bodyDesc(key) {
+  for (const t of TOOLS) if (t.key === key) return t.body;
+  return TOOLS[0].body;
 }
 
 export function createWorld(random) {
-  const player = { x: 0, y: FIELD.groundY - PLAYER.height, width: PLAYER.width, height: PLAYER.height, invulnerable: 0 };
-  const items = [];
-  for (let index = 0; index < POOL_SIZE; index += 1) {
-    items.push({ active: false, kind: KIND_BLOCK, x: 0, y: 0, width: 0, height: 0, speed: 0 });
-  }
-  const state = { player, items, score: 0, lives: LIVES, level: 1, elapsed: 0, blockTimer: 0, coinTimer: 0 };
+  const physics = createPhysics();
+  const parts = [];
+  const state = {
+    parts,
+    tool: 'box',
+    gravityMult: 1,
+    gravity: BASE_GRAVITY,
+    score: 0,
+    partsPlaced: 0,
+    standing: 0,
+    challenge: { bridge: { state: 'idle', hold: 0 }, topple: { state: 'idle' } },
+    events: [],
+    shake: 0,
+  };
 
   function reset() {
-    player.x = (FIELD.width - player.width) / 2;
-    player.invulnerable = 0;
-    for (const item of items) item.active = false;
+    physics.clear();
+    parts.length = 0;
     state.score = 0;
-    state.lives = LIVES;
-    state.level = 1;
-    state.elapsed = 0;
-    state.blockTimer = BLOCK.interval;
-    state.coinTimer = COIN.interval;
+    state.partsPlaced = 0;
+    state.standing = 0;
+    state.events.length = 0;
+    state.shake = 0;
+    state.challenge.bridge = { state: 'idle', hold: 0 };
+    state.challenge.topple = { state: 'idle' };
+    spawnScenery();
   }
 
-  function freeItem() {
-    for (let index = 0; index < items.length; index += 1) if (!items[index].active) return items[index];
+  // A few static scenery props so the scene looks built, not dumped.
+  function spawnScenery() {
+    addPart('box', -27, 1.3, 0, { static: true, scenery: true, colour: 0x8a7a5a });
+    addPart('box', -25.6, 1.3, 0, { static: true, scenery: true, colour: 0x6f5f48 });
+    addPart('box', 26, 1.3, 0, { static: true, scenery: true, colour: 0x7a6a52 });
+    addPart('box', 27.6, 1.3, 0, { static: true, scenery: true, colour: 0x8f7f5f });
+  }
+
+  // Spawn a part at (x, y); meta can add velocity, a tint colour, or mark it static/scenery.
+  function addPart(key, x, y, angle, meta) {
+    const desc = bodyDesc(key);
+    const body = physics.addBody(desc, x, y, angle);
+    const part = {
+      id: nextId,
+      key,
+      body,
+      angle: angle ?? 0,
+      kind: desc.type,
+      thickness: desc.thickness,
+      radius: desc.radius,
+      halfW: desc.halfW,
+      halfH: desc.halfH,
+      meta: meta ?? {},
+      dust: [],
+    };
+    nextId += 1;
+    parts.push(part);
+    if (!part.meta.scenery) state.partsPlaced += 1;
+    return part;
+  }
+
+  function partForBody(body) {
+    for (const p of parts) if (p.body === body) return p;
     return null;
   }
 
-  function spawnBlock() {
-    const item = freeItem();
-    if (item === null) return;
-    item.active = true;
-    item.kind = KIND_BLOCK;
-    item.width = BLOCK.minWidth + random() * (BLOCK.maxWidth - BLOCK.minWidth);
-    item.height = BLOCK.height;
-    item.x = random() * (FIELD.width - item.width);
-    item.y = -item.height;
-    item.speed = BLOCK.speed + BLOCK.speedPerLevel * (state.level - 1) + random() * BLOCK.speedJitter;
-  }
-
-  function spawnCoin() {
-    const item = freeItem();
-    if (item === null) return;
-    item.active = true;
-    item.kind = KIND_COIN;
-    item.width = COIN.size;
-    item.height = COIN.size;
-    item.x = random() * (FIELD.width - item.width);
-    item.y = -item.height;
-    item.speed = COIN.speed + COIN.speedPerLevel * (state.level - 1);
-  }
-
-  function blockInterval() {
-    return Math.max(BLOCK.minInterval, BLOCK.interval * BLOCK.intervalScale ** (state.level - 1));
-  }
-
-  /**
-   * One fixed step. `direction` is -1, 0 or 1 (left, still, right). With `harmless` set (the title
-   * screen's backdrop) things fall but nothing touches the player and nothing scores.
-   */
-  function step(dt, direction, harmless) {
-    let events = 0;
-    state.elapsed += dt;
-    state.level = Math.min(LEVEL.max, 1 + Math.floor(state.elapsed / LEVEL.seconds));
-
-    player.x = Math.min(FIELD.width - player.width, Math.max(0, player.x + direction * PLAYER.speed * dt));
-    if (player.invulnerable > 0) player.invulnerable = Math.max(0, player.invulnerable - dt);
-
-    state.blockTimer -= dt;
-    if (state.blockTimer <= 0) {
-      spawnBlock();
-      state.blockTimer += blockInterval();
-    }
-    state.coinTimer -= dt;
-    if (state.coinTimer <= 0) {
-      spawnCoin();
-      state.coinTimer += COIN.interval + random() * COIN.intervalJitter;
-    }
-
-    for (let index = 0; index < items.length; index += 1) {
-      const item = items[index];
-      if (!item.active) continue;
-      item.y += item.speed * dt;
-      if (item.y > FIELD.groundY) {
-        item.active = false;
-        if (item.kind === KIND_BLOCK && !harmless) state.score += BLOCK.dodgePoints;
-        continue;
-      }
-      if (harmless || !overlaps(item, player)) continue;
-      if (item.kind === KIND_COIN) {
-        item.active = false;
-        state.score += COIN.points;
-        events |= EVENT_COIN;
-      } else if (player.invulnerable === 0) {
-        item.active = false;
-        state.lives -= 1;
-        player.invulnerable = PLAYER.invulnerable;
-        events |= EVENT_HIT;
-        if (state.lives === 0) {
-          events |= EVENT_OVER;
-          break;
-        }
+  function removePart(body) {
+    for (let i = 0; i < parts.length; i += 1) {
+      if (parts[i].body === body) {
+        const p = parts[i];
+        parts.splice(i, 1);
+        const bi = physics.allBodies().indexOf(body);
+        if (bi >= 0) physics.allBodies().splice(bi, 1);
+        if (!p.meta.scenery) state.partsPlaced = Math.max(0, state.partsPlaced - 1);
+        return p;
       }
     }
-    return events;
+    return null;
   }
 
-  reset();
-  return { state, reset, step };
+  function setTool(key) {
+    state.tool = key;
+  }
+
+  function setGravityMult(mult) {
+    state.gravityMult = mult;
+    state.gravity = BASE_GRAVITY * mult;
+  }
+
+  function explode(x, y) {
+    const affected = physics.applyExplosion(x, y, PHYS.explodeForce, PHYS.explodeRadius);
+    state.shake = 1;
+    for (const body of affected) {
+      const p = partForBody(body);
+      if (p) p.dust.push(8 + random() * 12);
+    }
+    state.events.push({ type: 'explode', x, y, count: affected.length });
+    return affected;
+  }
+
+  // ---- Presets: one-click builds using stable, stepped shapes. ----
+  function buildPreset(name) {
+    if (name === 'tower') buildTower();
+    else if (name === 'bridge') buildBridge();
+    else if (name === 'pyramid') buildPyramid();
+    state.challenge.bridge = { state: 'idle', hold: 0 };
+    state.challenge.topple = { state: 'idle' };
+  }
+
+  function buildTower() {
+    const w = 2.4;
+    const levels = [[7, 0], [5, 0], [3, 0], [1, 0]];
+    for (let r = 0; r < levels.length; r += 1) {
+      const n = levels[r][0];
+      const y = 1.2 + r * 2.4;
+      for (let c = 0; c < n; c += 1) {
+        const x = -((n - 1) * w) / 2 + c * w;
+        addPart('box', x, y, 0);
+      }
+    }
+    // A red flag block on the top is the topple-challenge target.
+    addPart('box', 0, 1.2 + levels.length * 2.4, 0, { colour: 0xff6b6b });
+  }
+
+  function buildBridge() {
+    const ch = CHALLENGES.bridge;
+    // Two piers, one on each side of the gap.
+    const mid = (ch.gapFrom + ch.gapTo) / 2;
+    const pierX = [mid - 6, mid + 6];
+    for (const px of pierX) {
+      for (let i = 0; i < 5; i += 1) {
+        addPart('box', px, 1.2 + i * 2.4, 0);
+      }
+    }
+    // The deck: planks spanning the gap, resting on the piers.
+    const deckY = 1.2 + 5 * 2.4 + 0.3;
+    for (let i = 0; i < 6; i += 1) {
+      const x = ch.gapFrom - 1 + i * 3.4;
+      addPart('plank', x, deckY, 0, { colour: 0xb07842 });
+    }
+  }
+
+  function buildPyramid() {
+    const w = 2.4;
+    const rows = [[7, 0], [5, 0], [3, 0], [1, 0]];
+    for (let r = 0; r < rows.length; r += 1) {
+      const n = rows[r][0];
+      const y = 1.2 + r * 2.4;
+      for (let c = 0; c < n; c += 1) {
+        const x = -((n - 1) * w) / 2 + c * w;
+        addPart('box', x, y, 0);
+      }
+    }
+  }
+
+  // Advance the sim one fixed step, then update challenges and score.
+  function step(dt) {
+    state.events.length = 0;
+    physics.step(dt, state.gravity);
+    for (const p of parts) {
+      if (p.dust.length) {
+        for (let i = 0; i < p.dust.length; i += 1) p.dust[i] -= dt * 2;
+        p.dust = p.dust.filter((t) => t > 0);
+      }
+    }
+    updateChallenges();
+    updateScore();
+    if (state.shake > 0) state.shake = Math.max(0, state.shake - dt * 2);
+  }
+
+  function updateChallenges() {
+    updateBridge(state.challenge.bridge);
+    updateTopple(state.challenge.topple);
+  }
+
+  function updateBridge(bridge) {
+    const goal = CHALLENGES.bridge;
+    const spanning = deckSpansGap();
+    if (!spanning) {
+      bridge.state = 'idle';
+      bridge.hold = 0;
+      return;
+    }
+    if (bridge.state === 'idle') bridge.state = 'testing';
+    if (state.gravityMult > 0) bridge.hold += 1 / 60;
+    if (bridge.hold >= goal.holdTime) bridge.state = 'holds';
+  }
+
+  // True when a chain of deck parts covers the whole gap in x (a bridge is laid).
+  function deckSpansGap() {
+    const goal = CHALLENGES.bridge;
+    const intervals = [];
+    for (const p of parts) {
+      if (p.key !== 'plank' && p.key !== 'box') continue;
+      const half = p.halfW ?? 1.2;
+      intervals.push({ left: p.body.x - half, right: p.body.x + half });
+    }
+    if (intervals.length === 0) return false;
+    intervals.sort((a, b) => a.left - b.left);
+    let coverLeft = intervals[0].left;
+    let coverRight = intervals[0].right;
+    for (let i = 1; i < intervals.length; i += 1) {
+      const it = intervals[i];
+      if (it.left <= coverRight + 0.6) coverRight = Math.max(coverRight, it.right);
+      else {
+        if (coverLeft <= goal.gapFrom && coverRight >= goal.gapTo) return true;
+        coverLeft = it.left;
+        coverRight = it.right;
+      }
+    }
+    return coverLeft <= goal.gapFrom && coverRight >= goal.gapTo;
+  }
+
+  function updateTopple(topple) {
+    if (topple.state === 'won') return;
+    const goal = CHALLENGES.topple;
+    for (const p of parts) {
+      if (p.meta.colour !== 0xff6b6b) continue;
+      if (p.body.y < goal.pedestalTop) {
+        topple.state = 'won';
+        return;
+      }
+    }
+  }
+
+  function updateScore() {
+    state.standing = 0;
+    for (const p of parts) {
+      if (p.meta.scenery) continue;
+      if (p.body.sleep && p.body.y > 0.5) state.standing += 1;
+    }
+    let bonus = 0;
+    if (state.challenge.bridge.state === 'holds') bonus += 250;
+    if (state.challenge.topple.state === 'won') bonus += 150;
+    state.score = state.partsPlaced * 10 + state.standing * 5 + bonus;
+  }
+
+  return { state, reset, addPart, removePart, partForBody, setTool, setGravityMult, explode, buildPreset, step };
 }
