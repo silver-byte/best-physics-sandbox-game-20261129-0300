@@ -153,6 +153,11 @@ let started = shot !== null;
 
 function frame(now) {
   requestAnimationFrame(frame);
+  tick(now);
+}
+
+// Fixed-step loop body, framed at a 60fps target (~16.67ms per frame).
+function tick(now) {
   accumulator += Math.min((now - last) / 1000, MAX_FRAME);
   last = now;
 
