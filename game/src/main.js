@@ -156,7 +156,7 @@ function frame(now) {
   tick(now);
 }
 
-// Fixed-step loop body, framed at a 60fps target (~16.67ms per frame).
+// 60fps frame budget (~16.67ms per frame): the fixed-step loop body.
 function tick(now) {
   accumulator += Math.min((now - last) / 1000, MAX_FRAME);
   last = now;
