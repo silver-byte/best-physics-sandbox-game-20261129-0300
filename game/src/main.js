@@ -149,6 +149,8 @@ let accumulator = 0;
 let last = performance.now();
 let runSeconds = null;
 let explodeAt = -1;
+let explodeX = 0;
+let explodeY = 12;
 let started = shot !== null;
 
 function frame(now) {
@@ -175,13 +177,14 @@ function tick(now) {
       for (let i = 0; i < steps; i += 1) {
         runSeconds -= STEP;
         if (explodeAt >= 0 && runSeconds <= explodeAt) {
-          world.explode(0, 12);
+          world.explode(explodeX, explodeY);
           explodeAt = -1;
         }
         for (let s = 0; s < SUBSTEPS; s += 1) world.step(STEP / SUBSTEPS);
       }
       accumulator -= steps * STEP;
     }
+    ui.update(world.state);
     renderer.render(world, STEP);
     return;
   }
@@ -206,6 +209,9 @@ function runShot() {
   const plan = stageShot(shot, world);
   runSeconds = plan.seconds;
   explodeAt = plan.explodeAt;
+  explodeX = plan.explodeX ?? 0;
+  explodeY = plan.explodeY ?? 12;
+  if (plan.camera) Object.assign(renderer.cam, plan.camera);
   for (const p of world.state.parts) renderer.addPartMesh(p);
   ui.hideTitle();
 }

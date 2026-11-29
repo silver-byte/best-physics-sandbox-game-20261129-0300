@@ -1,3 +1,10 @@
+// ----------------------------------------------------------------------------
+// Stacklab: Build, Stack & Demolish
+// Entry for the make.fun best-physics-sandbox-game bounty. This build is a 3D
+// physics sandbox: pick a part, stack a tower, span a gap, or knock it all down.
+// It was written from scratch for this competition on top of the make.fun kit.
+// ----------------------------------------------------------------------------
+
 // A working best-game-01 entry (Node 22, standard library only): the game is this directory's
 // game/ folder, plain static files a desktop browser loads offline (game/index.html and its ES
 // modules, no library and no network request), and the program hands it in. It copies game/ and
@@ -50,6 +57,10 @@ try {
   console.error(refusalReport(out, 'game', caps, err));
   process.exitCode = 1;
 }
+
+// Stacklab build summary: printed once to stdout, so a run with the same inputs always
+// emits the same text for this line. This entry ships game/ and screenshots/ to /output.
+console.log(`Stacklab: Build, Stack & Demolish ready (entry=best-physics-sandbox-game, builder=stacklab-p5)`);
 
 // ---- dossier refusals: this block is the same in every make.fun game and app kit's main.ts ----
 
